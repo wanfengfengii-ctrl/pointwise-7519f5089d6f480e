@@ -1,4 +1,5 @@
-"""Run this project's full unittest suite from the repository root."""
+"""Run this project's full unittest suite and the retune HTTP scenarios."""
+import subprocess
 import sys
 import unittest
 
@@ -23,7 +24,15 @@ def main():
           f'expected_failures={len(result.expectedFailures)} '
           f'unexpected_successes={len(result.unexpectedSuccesses)} '
           f'result={"PASS" if successful else "FAIL"}')
-    return 0 if successful else 1
+    if not successful:
+        return 1
+    print('RETUNE SCENARIOS python3 -B retune_cases.py')
+    scenario = subprocess.run([sys.executable, '-B', 'retune_cases.py'])
+    if scenario.returncode != 0:
+        print('RETUNE SCENARIOS result=FAIL')
+        return scenario.returncode
+    print('RETUNE SCENARIOS result=PASS')
+    return 0
 
 
 if __name__ == '__main__':

@@ -7,7 +7,7 @@ from score.drafts import json_text
 SCHEMA = '''
 CREATE TABLE IF NOT EXISTS piano_outcomes (
     lesson TEXT NOT NULL,
-    source TEXT NOT NULL CHECK(source IN ('desk', 'pedal')),
+    source TEXT NOT NULL CHECK(source IN ('desk', 'pedal', 'retune')),
     request TEXT NOT NULL,
     fingerprint TEXT NOT NULL,
     acceptance INTEGER NOT NULL,

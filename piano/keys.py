@@ -15,12 +15,36 @@ def apply_press(db, lesson, press, seat, key, pitch):
     db.execute('INSERT INTO active_presses VALUES (?, ?, ?, ?, ?)', (lesson, press, seat, key, pitch))
 
 
-def apply_release(db, lesson, press, seat, key, pitch):
-    removed = db.execute('''
+def locate_press(db, lesson, press, seat, key):
+    row = db.execute('''
+        SELECT pitch FROM active_presses
+        WHERE lesson = ? AND press = ? AND seat = ? AND input_key = ?
+    ''', (lesson, press, seat, key)).fetchone()
+    return None if row is None else row['pitch']
+
+
+def release_press(db, lesson, press, seat, key):
+    pitch = locate_press(db, lesson, press, seat, key)
+    if pitch is None:
+        return None
+    db.execute('''
         DELETE FROM active_presses
-        WHERE lesson = ? AND press = ? AND seat = ? AND input_key = ? AND pitch = ?
-    ''', (lesson, press, seat, key, pitch)).rowcount
-    return removed == 1
+        WHERE lesson = ? AND press = ? AND seat = ? AND input_key = ?
+    ''', (lesson, press, seat, key))
+    return pitch
+
+
+def retune_press(db, lesson, press, pitch):
+    updated = db.execute('''
+        UPDATE active_presses SET pitch = ? WHERE lesson = ? AND press = ?
+    ''', (pitch, lesson, press)).rowcount
+    return updated == 1
+
+
+def active_press_rows(db, lesson):
+    return db.execute('''
+        SELECT press, seat, input_key, pitch FROM active_presses WHERE lesson = ?
+    ''', (lesson,)).fetchall()
 
 
 def has_key_holders(db, lesson, pitch):

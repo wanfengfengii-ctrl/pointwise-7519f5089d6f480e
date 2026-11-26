@@ -17,8 +17,8 @@ from lesson import sessions
 from lesson.closing import close_lesson
 from lesson.opening import open_lesson
 from lesson.sessions import Storage, connect, lesson_gate
-from piano import journal, keys, outputs, pedal
-from piano.http import handle_pedal, handle_remote_action
+from piano import journal, keys, outputs, pedal, retune
+from piano.http import handle_pedal, handle_remote_action, handle_retune
 from review import releases
 from review.http import handle_read
 from score import drafts, revisions
@@ -36,13 +36,61 @@ def initialize_directory(directory):
     storage = Storage(directory)
     schemas = (
         (storage.office, (drafts, revisions, sessions, ledger, releases)),
-        (storage.piano, (keys, pedal, journal, outputs)),
+        (storage.piano, (keys, pedal, journal, outputs, retune)),
+    )
+    migrations = (
+        (storage.piano, _piano_migrations),
+        (storage.office, _office_migrations),
     )
     for path, owners in schemas:
         script = '\n'.join(owner.SCHEMA for owner in owners)
         with closing(sqlite3.connect(path, timeout=8)) as db:
             db.executescript('BEGIN IMMEDIATE;\n' + script + '\nCOMMIT;')
+    for path, migrate in migrations:
+        with closing(sqlite3.connect(path, timeout=8)) as db:
+            db.row_factory = sqlite3.Row
+            with db:
+                db.execute('BEGIN IMMEDIATE')
+                migrate(db)
     return storage
+
+
+def _table_columns(db, table):
+    return {row['name'] for row in db.execute(f'PRAGMA table_info({table})')}
+
+
+def _piano_migrations(db):
+    columns = _table_columns(db, 'piano_outcomes')
+    if columns:
+        source = db.execute("""
+            SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'piano_outcomes'
+        """).fetchone()['sql']
+        if "'retune'" not in source:
+            db.executescript('''
+                ALTER TABLE piano_outcomes RENAME TO piano_outcomes_legacy;
+                CREATE TABLE piano_outcomes (
+                    lesson TEXT NOT NULL,
+                    source TEXT NOT NULL CHECK(source IN ('desk', 'pedal', 'retune')),
+                    request TEXT NOT NULL,
+                    fingerprint TEXT NOT NULL,
+                    acceptance INTEGER NOT NULL,
+                    status TEXT NOT NULL CHECK(status IN ('applied', 'rejected')),
+                    output_ids TEXT NOT NULL,
+                    error TEXT,
+                    PRIMARY KEY (lesson, source, request),
+                    UNIQUE (lesson, acceptance)
+                );
+                INSERT INTO piano_outcomes
+                SELECT lesson, source, request, fingerprint, acceptance, status, output_ids, error
+                FROM piano_outcomes_legacy;
+                DROP TABLE piano_outcomes_legacy;
+            ''')
+
+
+def _office_migrations(db):
+    columns = _table_columns(db, 'lesson_records')
+    if columns and 'retune' not in columns:
+        db.execute('ALTER TABLE lesson_records ADD COLUMN retune TEXT')
 
 
 def handle_open(storage, body):
@@ -188,6 +236,7 @@ class LiveClass:
         routes = {
             '/internal/action': partial(handle_remote_action, self.storage),
             '/piano/pedal': partial(handle_pedal, self.storage),
+            '/piano/retune': partial(handle_retune, self.storage),
         }
         self.piano = Listener(routes, self.requested_piano_port, self.token)
 

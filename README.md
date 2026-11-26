@@ -16,10 +16,11 @@ python3 -B -m lesson.http classroom-data --office-port 8765 --piano-port 8766
 ```sh
 python3 -B check_project.py
 python3 -B -m unittest discover
+python3 -B retune_cases.py
 python3 -B seed.py demo
 ```
 
-`check_project.py` 由运行控制台提供。`unittest discover` 可直接运行同一套原回归。演示使用独立临时目录，通过真实 JSON HTTP 执行两席演奏、查单、收场与重开读取。
+`check_project.py` 由运行控制台提供，先跑同一套原回归，再经真实 JSON HTTP 运行 `retune_cases.py` 的连奏换调样例。`unittest discover` 可直接运行同一套原回归。`retune_cases.py` 使用独立临时目录自行启停两个监听器，核验实落归属、换调后以原键抬键、时间线、起释音配对、复领及重开查单。演示使用独立临时目录，通过真实 JSON HTTP 执行两席演奏、查单、收场与重开读取。
 
 ## 公开 JSON HTTP 接口
 
@@ -33,6 +34,7 @@ python3 -B seed.py demo
 | 教室 | `/desk/action` | `lesson`, `seat`, `key`, `request`, `action`。`release` 另需 `press` | 按抬实际回执或待查 |
 | 教室 | `/desk/receipt` | `lesson`, `request` | 原号已知结局或待查 |
 | 琴端 | `/piano/pedal` | `lesson`, `request`, `action` 为 `down` 或 `up` | 实际受理及本次输出号 |
+| 琴端 | `/piano/retune` | `lesson`, `request`, `capacity`, `targets` | 实落归属、受理号与本次输出号 |
 | 教室 | `/lesson/close` | `lesson`, `request` | `record` 为整数收场号。原收场请求可复领 |
 | 教室 | `/review/read` | `record` | `timeline` 按实际输出号排序，`pairs` 按起音号排序 |
 
@@ -41,6 +43,15 @@ python3 -B seed.py demo
 按键样例为 `{"lesson":"evening","seat":"A","key":4,"request":"A1","action":"press"}`。抬键改用 `action: "release"`，使用新 `request`，并以 `press: "A1"` 指向同课、同席和同输入键的原按次。同一席连续按同一键也有独立按次。琴端先办理的动作取得先到的受理号。空闲键第一次按下才起音，抬键仅结束指定按次。最后一次抬键时若踏板在下，已响琴键继续延音。踩踏板不会重新起音，延音期间重按也不重复起音。抬踏板仅释放无按次持有的延音键，一次释放多个音时按音高升序分配输出号。
 
 回执的 `status` 为 `applied` 或 `rejected` 时包含 `lesson`、`source`、`request`、`acceptance` 和 `output_ids`。两个编号都按课次从 1 开始，只有实际起释音分配 `output_ids`，无新输出时返回空数组。引用合法但在琴端实际受理时已无对应按次，返回固定的 `rejected` 结局及 `press_not_active`。分席投递未取得可核对结局时以 HTTP 202 返回 `pending`，按号查单保持待查，可用同号同参重投。一旦已提交，重投复领首次结局，之后的持音不受影响。踏板请求与分席请求分别编号身份；同号异参返回 HTTP 409。未知请求、谱号或收场号返回 HTTP 404，输入不合法返回 HTTP 400，未分配席返回 HTTP 403。跨席抬键引用返回 HTTP 409。
+
+## 持音中的连奏换调
+
+`POST /piano/retune` 在学员仍按住琴键时连奏换和弦。`targets` 含 1 至 6 项，键为同课原按键请求号（即按次），每项是 1 至 2 个 48 至 72 的候选音高；`capacity` 为正整数声部数，布尔值不作整数。琴端以实际办理时的持音为准：课次须开课、踏板抬起、所列按次全部仍在持有，未列按次继续持原音。每个选中按次固定一个候选落点，终态响音集合等于全部按次的实持音集合；初态与终态共有音始终保留，新增音各起一次、退出音各释一次，初态及每步都不超过声部数，且每个选中按次从开始到结束始终有原音或自己的落点在响。任意满足整组条件的执行都可接纳，无解返回 409 `no_retune_solution`，且不推进受理号、持音、输出或成功记录。
+
+换调请求号独立编号，与分席、踏板请求号互不冲突。成功回执为 `applied`，含 `bindings`（每个按次的 `from_pitch` 与 `to_pitch`），换调事件在 `timeline` 中以 `source` 为 `retune` 标识；零输出换调同样固定受理号与回执。同号同参（对象字段顺序无关、数组顺序有关）复领首次完整回执，重开和收场后仍可复领；同号改参返回 409 `request_conflict`，同课另号再办返回 409 `retune_already_exists`，踏板踩下返回 409 `pedal_down`，所列按次已不在持返回 409 `press_not_active`。格式错误返回 400，课次未知返回 404。
+
+换调后学员仍以原席、原键、原按次经 `/desk/action` 抬键，琴端按该按次当前的实落音执行最后持有人与踏板规则；新按键仍用原谱映射。成功换调的课次收场时，`/review/read` 在原 `timeline`、`pairs` 之外增加 `retune`，固定换调首执的完整回执（零输出也保留）；未换调的课次读取形状不变。即使换调没有产生输出，收场仍按原收场号查到同一实落归属与出声编号。每课至多办成一次换调。
+
 
 收场要求分席无待查且琴端无活跃按次或延音。单有踏板踩下、没有持音可以收场。符合条件时事务内同时冻结收场记录并关闭课次，之后拒绝新动作，原回执仍可查领。`timeline` 每项含实际音高 `pitch`、方向 `kind`（`on` 或 `off`）、输出号 `number`、实际受理号及触发请求来源和标识。`pairs` 中每项包含同音高起释音各自的输出号、来源及请求号。空演奏返回两个空数组，内部输出缺对时拒绝签存。
 

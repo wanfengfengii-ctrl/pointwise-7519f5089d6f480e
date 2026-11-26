@@ -13,7 +13,8 @@ CREATE TABLE IF NOT EXISTS lesson_records (
     lesson TEXT NOT NULL UNIQUE REFERENCES lesson_sessions(lesson),
     request TEXT NOT NULL,
     timeline TEXT NOT NULL,
-    pairs TEXT NOT NULL
+    pairs TEXT NOT NULL,
+    retune TEXT
 );
 '''
 
@@ -25,15 +26,25 @@ class LessonRecord:
     request: str
     timeline: tuple[OutputEvent, ...]
     pairs: tuple[NotePair, ...]
+    retune: dict | None = None
+
+    def public(self):
+        body = asdict(self)
+        if self.retune is None:
+            del body['retune']
+        return body
 
 
-def seal_record(db, lesson, request, outputs):
+def seal_record(db, lesson, request, outputs, retune=None):
     timeline = order_outputs(lesson, outputs)
     pairs = pair_notes(timeline)
     cursor = db.execute('''
-        INSERT INTO lesson_records (lesson, request, timeline, pairs) VALUES (?, ?, ?, ?)
-    ''', (lesson, request, json_text([asdict(event) for event in timeline]), json_text([asdict(pair) for pair in pairs])))
-    return LessonRecord(cursor.lastrowid, lesson, request, timeline, pairs)
+        INSERT INTO lesson_records (lesson, request, timeline, pairs, retune)
+        VALUES (?, ?, ?, ?, ?)
+    ''', (lesson, request, json_text([asdict(event) for event in timeline]),
+          json_text([asdict(pair) for pair in pairs]),
+          None if retune is None else json_text(retune)))
+    return LessonRecord(cursor.lastrowid, lesson, request, timeline, pairs, retune)
 
 
 def find_close_receipt(db, lesson, request):
@@ -47,4 +58,5 @@ def read_record(db, record_id):
         return None
     timeline = tuple(OutputEvent(**event) for event in json.loads(row['timeline']))
     pairs = tuple(NotePair(**pair) for pair in json.loads(row['pairs']))
-    return LessonRecord(record_id, row['lesson'], row['request'], timeline, pairs)
+    retune = None if row['retune'] is None else json.loads(row['retune'])
+    return LessonRecord(record_id, row['lesson'], row['request'], timeline, pairs, retune)
